@@ -723,6 +723,49 @@ void TestEllipticLowpassCompareWithMathematica() {
   CHECK(BiquadsAreApproximatelyEqual(coeffs, kExpected3, 4));
 }
 
+void TestOrderBoundsAndUnequalZpk() {
+  BiquadFilterCoeffs coeffs[32];
+  Zpk zpk;
+  int i;
+
+  puts("TestOrderBoundsAndUnequalZpk");
+  /* Bandpass/bandstop double the filter order; order > kZpkMaxDegree / 2
+   * exceeds kZpkMaxDegree and must fail with 0.
+   */
+  CHECK(DesignButterworthBandpass(
+      kZpkMaxDegree / 2 + 1, 1000.0, 2000.0, 8000.0, coeffs, 32) == 0);
+  CHECK(DesignButterworthBandstop(
+      kZpkMaxDegree / 2 + 1, 1000.0, 2000.0, 8000.0, coeffs, 32) == 0);
+
+  /* ZpkToBiquads with fewer zeros than poles must not read past num_zeros. */
+  ZpkInit(&zpk);
+  for (i = 0; i < kZpkMaxDegree; ++i) {
+    zpk.zeros[i] = ComplexDoubleMake(1234.0, 0.0);
+    zpk.poles[i] = ComplexDoubleMake(5678.0, 0.0);
+  }
+  zpk.num_zeros = 0;
+  zpk.num_poles = 2;
+  zpk.poles[0] = ComplexDoubleMake(-0.5, -0.5);
+  zpk.poles[1] = ComplexDoubleMake(-0.5, 0.5);
+  zpk.gain = 2.0;
+  CHECK(ZpkToBiquads(&zpk, coeffs, 1) == 1);
+  CHECK(fabs(coeffs[0].b0 - 2.0f) < 1e-6f);
+  CHECK(fabs(coeffs[0].b1) < 1e-6f);
+  CHECK(fabs(coeffs[0].b2) < 1e-6f);
+  CHECK(fabs(coeffs[0].a1 - 1.0f) < 1e-6f);
+  CHECK(fabs(coeffs[0].a2 - 0.5f) < 1e-6f);
+
+  /* Order exceeding kZpkMaxDegree must fail cleanly without stack overflow. */
+  CHECK(DesignButterworthLowpass(
+      kZpkMaxDegree + 1, 1000.0, 8000.0, coeffs, 32) == 0);
+  CHECK(DesignChebyshev1Lowpass(
+      kZpkMaxDegree + 1, 0.5, 1000.0, 8000.0, coeffs, 32) == 0);
+  CHECK(DesignChebyshev2Lowpass(
+      kZpkMaxDegree + 1, 40.0, 1000.0, 8000.0, coeffs, 32) == 0);
+  CHECK(DesignEllipticLowpass(
+      kZpkMaxDegree + 1, 0.5, 40.0, 1000.0, 8000.0, coeffs, 32) == 0);
+}
+
 int main(int argc, char** argv) {
   srand(0);
   TestZpkEval();
@@ -742,6 +785,7 @@ int main(int argc, char** argv) {
   TestChebyshev1LowpassCompareWithScipy();
   TestChebyshev2LowpassCompareWithScipy();
   TestEllipticLowpassCompareWithMathematica();
+  TestOrderBoundsAndUnequalZpk();
 
   puts("PASS");
   return EXIT_SUCCESS;

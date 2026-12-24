@@ -285,7 +285,9 @@ static int /*bool*/ ZpkDesignBandpass(Zpk* zpk,
 
   double warped_low_rad_s = BilinearPrewarp(low_edge_hz, sample_rate_hz);
   double warped_high_rad_s = BilinearPrewarp(high_edge_hz, sample_rate_hz);
-  ZpkAnalogPrototypeToBandpass(zpk, warped_low_rad_s, warped_high_rad_s);
+  if (!ZpkAnalogPrototypeToBandpass(zpk, warped_low_rad_s, warped_high_rad_s)) {
+    return 0;
+  }
   return DiscretizeToBiquads(zpk, sample_rate_hz, coeffs, max_biquads);
 }
 
@@ -319,7 +321,9 @@ static int ZpkDesignBandstop(Zpk* zpk,
 
   double warped_low_rad_s = BilinearPrewarp(low_edge_hz, sample_rate_hz);
   double warped_high_rad_s = BilinearPrewarp(high_edge_hz, sample_rate_hz);
-  ZpkAnalogPrototypeToBandstop(zpk, warped_low_rad_s, warped_high_rad_s);
+  if (!ZpkAnalogPrototypeToBandstop(zpk, warped_low_rad_s, warped_high_rad_s)) {
+    return 0;
+  }
   return DiscretizeToBiquads(zpk, sample_rate_hz, coeffs, max_biquads);
 }
 
@@ -464,8 +468,8 @@ int /*bool*/ ZpkToBiquads(Zpk* zpk, BiquadFilterCoeffs* coeffs,
 
   if (!ZpkSort(zpk)) { return 0; }
 
-  int pole_index = degree - 1;
-  int zero_index = degree - 1;
+  int pole_index = zpk->num_poles - 1;
+  int zero_index = zpk->num_zeros - 1;
   int i;
   for (i = 0; i < num_biquads; ++i) {
     double b0 = 1.0, b1, b2, a1, a2;
@@ -492,7 +496,7 @@ int /*bool*/ ZpkToBiquads(Zpk* zpk, BiquadFilterCoeffs* coeffs,
  * Returns 1 on success, 0 on failure.
  */
 static int /*bool*/ ButterworthAnalogPrototype(int order, Zpk* zpk) {
-  if (order < 1) {
+  if (order < 1 || order > kZpkMaxDegree) {
     fprintf(stderr, "Error: Invalid filter order %d\n", order);
     return 0;
   }
@@ -576,7 +580,7 @@ int DesignButterworthBandstop(int order,
 /* Make the Chebyshev type 1 analog prototype. */
 static int /*bool*/ Chebyshev1AnalogPrototype(
     int order, double passband_ripple_db, Zpk* zpk) {
-  if (order < 1) {
+  if (order < 1 || order > kZpkMaxDegree) {
     fprintf(stderr, "Error: Invalid filter order %d\n", order);
     return 0;
   }
@@ -687,7 +691,7 @@ int DesignChebyshev1Bandstop(int order,
 /* Make the Chebyshev type 2 analog prototype. */
 static int /*bool*/ Chebyshev2AnalogPrototype(
     int order, double stopband_ripple_db, Zpk* zpk) {
-  if (order < 1) {
+  if (order < 1 || order > kZpkMaxDegree) {
     fprintf(stderr, "Error: Invalid filter order %d\n", order);
     return 0;
   }
@@ -849,7 +853,7 @@ static double SolveEllipticDegreeEquation(int order, double k1) {
  */
 static int EllipticAnalogPrototype(int order, double passband_ripple_db,
                                    double stopband_ripple_db, Zpk* zpk) {
-  if (order < 1) {
+  if (order < 1 || order > kZpkMaxDegree) {
     fprintf(stderr, "Error: Invalid filter order %d\n", order);
     return 0;
   }
