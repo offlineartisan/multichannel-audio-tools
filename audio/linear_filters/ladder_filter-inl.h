@@ -234,7 +234,7 @@ void LadderFilter<_SampleType>::ProcessSample(const InputType& input,
       // smoothing. Set them to their targets so that we get exactly the
       // requested filter.
       reflection_ = reflection_target_;
-      tap_gains_target_ = tap_gains_;
+      tap_gains_ = tap_gains_target_;
     }
     // TODO: Computing the scattering coefficients is probably the
     // most expensive part of the ProcessSample() function due to the square

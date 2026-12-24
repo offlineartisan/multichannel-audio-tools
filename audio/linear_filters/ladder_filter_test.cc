@@ -357,6 +357,27 @@ TYPED_TEST(LadderFilterMultichannelScalarTypedTest,
   }
 }
 
+TEST(LadderFilterScalarTypedTest, SmoothingSnapsTapGainsToTarget) {
+  LadderFilter<double> ladder;
+  // Identity filter: reflection k = {0, 0}, tap gains v = {1, 0, 0}.
+  ladder.InitFromLadderCoeffs(1, {0.0, 0.0}, {1.0, 0.0, 0.0});
+  // Switch target gain to 10.0 and process enough samples for smoothing to
+  // complete (smoothing stops at -80 dB, well before 2000 samples).
+  ladder.ChangeLadderCoeffs({0.0, 0.0}, {10.0, 0.0, 0.0});
+  double out = 0.0;
+  for (int i = 0; i < 2000; ++i) {
+    ladder.ProcessSample(0.0, &out);
+  }
+  // Once smoothing finishes, tap_gains_ must equal the exact requested target.
+  ladder.ProcessSample(1.0, &out);
+  EXPECT_NEAR(out, 10.0, 1e-12);
+
+  // Reset() must also preserve the exact target tap gains.
+  ladder.Reset();
+  ladder.ProcessSample(1.0, &out);
+  EXPECT_NEAR(out, 10.0, 1e-12);
+}
+
 template <bool kChangeCoefficients>
 void BM_LadderFilterScalarFloat(benchmark::State& state) {
   constexpr int kSamplePerBlock = 1000;
