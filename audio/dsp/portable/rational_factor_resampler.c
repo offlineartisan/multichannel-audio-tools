@@ -22,6 +22,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define RATIONAL_RESAMPLER_HAVE_SSE2 1
+#else
+#define RATIONAL_RESAMPLER_HAVE_SSE2 0
+#endif
+
 #include "audio/dsp/portable/rational_factor_resampler_kernel.h"
 
 const RationalFactorResamplerOptions kRationalFactorResamplerDefaultOptions = {
@@ -38,10 +45,14 @@ struct RationalFactorResampler {
    * buffer so that they are available in the next call to ProcessSamples().
    */
   float* delayed_input;
-  /* Polyphase filters, stored backward so that they can be applied as a dot
-   * product. `filters[num_taps * p + k]` is the kth coefficient for phase p.
+  /* Polyphase filters in tap-major cycle-step order so 4 or 8 consecutive
+   * output samples read contiguous filter coefficients per tap:
+   * `filters[k * filter_stride + s]` is tap `k` (stored backward for dot
+   * product) for cycle step `s` (where phase = (s * phase_step) % D).
+   * Columns `D .. D + 6` replicate columns `0 .. 6` for wrap-free 8-wide loads.
    */
   float* filters;
+  int filter_stride;
   /* Output buffer. Its capacity is large enough to hold the output from
    * resampling an input with size up to max(max_input_size, FlushSize).
    */
@@ -70,6 +81,10 @@ struct RationalFactorResampler {
    */
   int phase_step;
   int phase;
+  /* Cycle step index in [0, factor_denominator) satisfying
+   * `phase == (cycle_step * phase_step) % factor_denominator`.
+   */
+  int cycle_step;
 };
 
 RationalFactorResampler* RationalFactorResamplerMake(
@@ -134,15 +149,17 @@ RationalFactorResampler* RationalFactorResamplerMake(
   resampler->delayed_input = NULL;
   resampler->output = NULL;
 
+  const int filter_stride = factor_denominator + 7;
   /* Allocate internal buffers. */
   if (!(resampler->filters = (float*) malloc(
-          sizeof(float) * factor_denominator * num_taps)) ||
+          sizeof(float) * filter_stride * num_taps)) ||
       !(resampler->delayed_input = (float*) malloc(sizeof(float) * num_taps)) ||
       !(resampler->output = (float*) malloc(sizeof(float) * max_output))) {
     RationalFactorResamplerFree(resampler);
     return NULL;
   }
 
+  resampler->filter_stride = filter_stride;
   resampler->num_taps = num_taps;
   resampler->radius = radius;
   resampler->max_input_size = max_input_size;
@@ -152,18 +169,36 @@ RationalFactorResampler* RationalFactorResamplerMake(
       factor_numerator / factor_denominator; /* Integer divide. */
   resampler->phase_step = factor_numerator % factor_denominator;
 
-  /* Compute polyphase resampling filter coefficients. */
-  float* coeffs = resampler->filters;
-  int phase;
-  for (phase = 0; phase < factor_denominator; ++phase) {
-    const double offset = ((double) phase) / factor_denominator;
-    int k;
-    for (k = -radius; k <= radius; ++k) {
-      /* Store filter backwards so that convolution becomes a dot product. */
-      coeffs[radius - k] = (float) RationalFactorResamplerKernelEval(
-          &kernel, offset + k);
+  /* Compute polyphase resampling filter coefficients in cycle-step order. */
+  {
+    int step;
+    int phase = 0;
+    for (step = 0; step < factor_denominator; ++step) {
+      const double offset = ((double) phase) / factor_denominator;
+      int k;
+      for (k = -radius; k <= radius; ++k) {
+        /* Store filter backwards so that convolution becomes a dot product. */
+        resampler->filters[(radius - k) * filter_stride + step] =
+            (float) RationalFactorResamplerKernelEval(&kernel, offset + k);
+      }
+      phase += resampler->phase_step;
+      if (phase >= factor_denominator) {
+        phase -= factor_denominator;
+      }
     }
-    coeffs += num_taps;
+    /* Replicate the first 7 steps at the end of each tap row for wrap-free
+     * 8-wide loads across the cycle boundary.
+     */
+    {
+      int tap;
+      for (tap = 0; tap < num_taps; ++tap) {
+        float* row = resampler->filters + tap * filter_stride;
+        int pad;
+        for (pad = 0; pad < 7; ++pad) {
+          row[factor_denominator + pad] = row[pad % factor_denominator];
+        }
+      }
+    }
   }
 
   RationalFactorResamplerReset(resampler);
@@ -187,6 +222,7 @@ void RationalFactorResamplerReset(RationalFactorResampler* resampler) {
   }
 
   resampler->phase = 0;
+  resampler->cycle_step = 0;
   resampler->delayed_input_size = resampler->radius;
 }
 
@@ -276,10 +312,12 @@ int RationalFactorResamplerProcessSamples(
       RationalFactorResamplerNextOutputSize(resampler, input_size);
 
   const float* filters = resampler->filters;
+  const int filter_stride = resampler->filter_stride;
   const int factor_denominator = resampler->factor_denominator;
   const int factor_floor = resampler->factor_floor;
   const int phase_step = resampler->phase_step;
   int phase = resampler->phase;
+  int step = resampler->cycle_step;
 
   /* Below, the position in the input is (i + phase / factor_denominator) in
    * units of input samples, with `phase` tracking the fractional part.
@@ -300,17 +338,17 @@ int RationalFactorResamplerProcessSamples(
     assert(output_samples < output_size);
     const int num_state = resampler->delayed_input_size - i;
     const int num_input = num_taps - num_state;
-    const float* filter = filters + phase * num_taps;
+    const float* fcol = filters + step;
     float sum = 0.0f;
     int k;
     /* Compute the dot product between `filter` and the concatenation of
      * `delayed_input[i:]` and `input[:num_input]`.
      */
     for (k = 0; k < num_state; ++k) {
-      sum += filter[k] * delayed_input[i + k];
+      sum += fcol[k * filter_stride] * delayed_input[i + k];
     }
     for (k = 0; k < num_input; ++k) {
-      sum += filter[num_state + k] * input[k];
+      sum += fcol[(num_state + k) * filter_stride] * input[k];
     }
 
     output[output_samples] = sum;
@@ -320,6 +358,10 @@ int RationalFactorResamplerProcessSamples(
     if (phase >= factor_denominator) {
       phase -= factor_denominator;
       ++i;
+    }
+    ++step;
+    if (step == factor_denominator) {
+      step = 0;
     }
   }
 
@@ -335,21 +377,130 @@ int RationalFactorResamplerProcessSamples(
     resampler->delayed_input_size += input_size - i;
     assert(resampler->delayed_input_size < resampler->num_taps);
     resampler->phase = phase;
+    resampler->cycle_step = step;
     return output_size;
   }
 
   /* Consumed everything in delayed_input_. Now process output samples that
-   * depend on only the input.
+   * depend on only the input. Batch 8 outputs at a time (each lane keeping the
+   * exact left-to-right binary32 summation order) to hide add latency and
+   * exploit contiguous filter loads in tap-major cycle-step order.
    */
   i -= resampler->delayed_input_size;
   i_end -= resampler->delayed_input_size;
+
+  while (output_samples + 8 <= output_size) {
+    const int s0 = step;
+    int idx[8];
+    int b;
+    for (b = 0; b < 8; ++b) {
+      int wrap;
+      idx[b] = i;
+      i += factor_floor;
+      phase += phase_step;
+      wrap = (phase >= factor_denominator);
+      phase -= wrap ? factor_denominator : 0;
+      i += wrap;
+    }
+    step += 8;
+    while (step >= factor_denominator) {
+      step -= factor_denominator;
+    }
+
+    {
+      const float* frow = filters + s0;
+      const float* in0 = input + idx[0];
+      const float* in4 = input + idx[4];
+      int k;
+#if RATIONAL_RESAMPLER_HAVE_SSE2
+      __m128 vsum0 = _mm_setzero_ps();
+      __m128 vsum1 = _mm_setzero_ps();
+      if (idx[3] == idx[0] && idx[7] == idx[4]) {
+        /* Upsampling fast path: 4 outputs share one input window. */
+        if (idx[4] == idx[0]) {
+          for (k = 0; k < num_taps; ++k) {
+            const __m128 vx = _mm_set1_ps(in0[k]);
+            vsum0 = _mm_add_ps(vsum0, _mm_mul_ps(_mm_loadu_ps(frow), vx));
+            vsum1 = _mm_add_ps(vsum1, _mm_mul_ps(_mm_loadu_ps(frow + 4), vx));
+            frow += filter_stride;
+          }
+        } else {
+          for (k = 0; k < num_taps; ++k) {
+            const __m128 vx0 = _mm_set1_ps(in0[k]);
+            const __m128 vx1 = _mm_set1_ps(in4[k]);
+            vsum0 = _mm_add_ps(vsum0, _mm_mul_ps(_mm_loadu_ps(frow), vx0));
+            vsum1 = _mm_add_ps(vsum1, _mm_mul_ps(_mm_loadu_ps(frow + 4), vx1));
+            frow += filter_stride;
+          }
+        }
+      } else if (idx[1] == idx[0] + 1 && idx[2] == idx[0] + 2 &&
+                 idx[3] == idx[0] + 3 && idx[5] == idx[4] + 1 &&
+                 idx[6] == idx[4] + 2 && idx[7] == idx[4] + 3) {
+        /* Near-unity stride-1 fast path (e.g. 48k <-> 44.1k): contiguous loads. */
+        for (k = 0; k < num_taps; ++k) {
+          vsum0 = _mm_add_ps(
+              vsum0, _mm_mul_ps(_mm_loadu_ps(frow), _mm_loadu_ps(in0 + k)));
+          vsum1 = _mm_add_ps(
+              vsum1, _mm_mul_ps(_mm_loadu_ps(frow + 4), _mm_loadu_ps(in4 + k)));
+          frow += filter_stride;
+        }
+      } else {
+        const float* in1 = input + idx[1];
+        const float* in2 = input + idx[2];
+        const float* in3 = input + idx[3];
+        const float* in5 = input + idx[5];
+        const float* in6 = input + idx[6];
+        const float* in7 = input + idx[7];
+        for (k = 0; k < num_taps; ++k) {
+          const __m128 vx0 = _mm_set_ps(in3[k], in2[k], in1[k], in0[k]);
+          const __m128 vx1 = _mm_set_ps(in7[k], in6[k], in5[k], in4[k]);
+          vsum0 = _mm_add_ps(vsum0, _mm_mul_ps(_mm_loadu_ps(frow), vx0));
+          vsum1 = _mm_add_ps(vsum1, _mm_mul_ps(_mm_loadu_ps(frow + 4), vx1));
+          frow += filter_stride;
+        }
+      }
+      _mm_storeu_ps(output + output_samples, vsum0);
+      _mm_storeu_ps(output + output_samples + 4, vsum1);
+#else
+      const float* in1 = input + idx[1];
+      const float* in2 = input + idx[2];
+      const float* in3 = input + idx[3];
+      const float* in5 = input + idx[5];
+      const float* in6 = input + idx[6];
+      const float* in7 = input + idx[7];
+      float s_0 = 0.0f, s_1 = 0.0f, s_2 = 0.0f, s_3 = 0.0f;
+      float s_4 = 0.0f, s_5 = 0.0f, s_6 = 0.0f, s_7 = 0.0f;
+      for (k = 0; k < num_taps; ++k) {
+        s_0 += frow[0] * in0[k];
+        s_1 += frow[1] * in1[k];
+        s_2 += frow[2] * in2[k];
+        s_3 += frow[3] * in3[k];
+        s_4 += frow[4] * in4[k];
+        s_5 += frow[5] * in5[k];
+        s_6 += frow[6] * in6[k];
+        s_7 += frow[7] * in7[k];
+        frow += filter_stride;
+      }
+      output[output_samples + 0] = s_0;
+      output[output_samples + 1] = s_1;
+      output[output_samples + 2] = s_2;
+      output[output_samples + 3] = s_3;
+      output[output_samples + 4] = s_4;
+      output[output_samples + 5] = s_5;
+      output[output_samples + 6] = s_6;
+      output[output_samples + 7] = s_7;
+#endif
+    }
+    output_samples += 8;
+  }
+
   while (i < i_end) {
     assert(output_samples < output_size);
-    const float* filter = filters + phase * num_taps;
+    const float* fcol = filters + step;
     float sum = 0.0f;
     int k;
     for (k = 0; k < num_taps; ++k) {
-      sum += filter[k] * input[i + k];
+      sum += fcol[k * filter_stride] * input[i + k];
     }
     output[output_samples] = sum;
     ++output_samples;
@@ -359,6 +510,10 @@ int RationalFactorResamplerProcessSamples(
       phase -= factor_denominator;
       ++i;
     }
+    ++step;
+    if (step == factor_denominator) {
+      step = 0;
+    }
   }
 
   assert(output_samples == output_size);
@@ -367,5 +522,6 @@ int RationalFactorResamplerProcessSamples(
   memcpy(delayed_input, input + i,
       sizeof(float) * resampler->delayed_input_size);
   resampler->phase = phase;
+  resampler->cycle_step = step;
   return output_size;
 }
