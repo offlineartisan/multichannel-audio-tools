@@ -17,6 +17,7 @@
 #include "audio/dsp/spectrogram/inverse_spectrogram.h"
 
 #include <cmath>
+#include <cstring>
 
 #include "audio/dsp/number_util.h"
 #include "glog/logging.h"
@@ -70,6 +71,7 @@ bool InverseSpectrogram::InternalInitialize() {
     overlap_ = 0;
   }
   working_output_.assign(overlap_, 0.0);
+  working_output_.reserve(frame_size_);
 
   at_least_one_frame_processed_ = false;
   initialized_ = true;
@@ -132,27 +134,37 @@ bool InverseSpectrogram::Process(
   }
   CHECK(output);
   output->clear();
+  const int half_fft_length = fft_length_ / 2;
+  const int num_output_samples = frame_size_ - overlap_;
+  output->resize(input.size() * static_cast<size_t>(num_output_samples));
+  OutputSample* out_ptr = output->data();
   for (const auto& slice : input) {
     // Check that slice is the right size for the complex-to-real inverse FFT.
-    DCHECK_EQ(slice.size(), fft_length_ / 2 + 1);
+    DCHECK_EQ(slice.size(), half_fft_length + 1);
 
-    fft_input_output_[0] = std::real(slice[0]);
+    double* fft_io = fft_input_output_.data();
+    const complex<InputSample>* s_ptr = slice.data();
+    fft_io[0] = std::real(s_ptr[0]);
     // For rdft, put Nyquist-frequency real value into zero-frequency imag slot.
-    fft_input_output_[1] = std::real(slice[fft_length_ / 2]);
-    for (int j = 1; j < fft_length_ / 2; ++j) {
-      const auto& c = slice[j];
-      fft_input_output_[j * 2] = std::real(c);
-      fft_input_output_[j * 2 + 1] = std::imag(c);
+    fft_io[1] = std::real(s_ptr[half_fft_length]);
+    for (int j = 1; j < half_fft_length; ++j) {
+      fft_io[j * 2] = std::real(s_ptr[j]);
+      fft_io[j * 2 + 1] = std::imag(s_ptr[j]);
     }
     ProcessCoreFFT();
-    int num_output_samples = working_output_.size() - overlap_;
     // Copy the done samples, converting to float if necessary.
-    output->insert(output->end(),
-                   working_output_.begin(),
-                   working_output_.begin() + num_output_samples);
-    // And remove them from the working_output_ deque.
-    working_output_.erase(working_output_.begin(),
-                          working_output_.begin() + num_output_samples);
+    const double* wo = working_output_.data();
+    for (int k = 0; k < num_output_samples; ++k) {
+      out_ptr[k] = static_cast<OutputSample>(wo[k]);
+    }
+    out_ptr += num_output_samples;
+    // Shift remaining overlap samples to the front of working_output_.
+    if (overlap_ > 0) {
+      std::memmove(working_output_.data(),
+                   working_output_.data() + num_output_samples,
+                   static_cast<size_t>(overlap_) * sizeof(double));
+    }
+    working_output_.resize(overlap_);
     at_least_one_frame_processed_ = true;
   }
   return true;
@@ -169,23 +181,36 @@ template bool InverseSpectrogram::Process(
     std::vector<double>*);
 
 void InverseSpectrogram::ProcessCoreFFT() {
-  int half_fft_length = fft_length_ / 2;
+  const int half_fft_length = fft_length_ / 2;
   const int kReverseFFT = -1;  // 1 means forward; -1 reverse.
+  double* fft_io = fft_input_output_.data();
   rdft(fft_length_,
        kReverseFFT,
-       &fft_input_output_[0],
-       &fft_integer_working_area_[0],
-       &fft_double_working_area_[0]);
+       fft_io,
+       fft_integer_working_area_.data(),
+       fft_double_working_area_.data());
 
-  DCHECK_EQ(overlap_, working_output_.size());
+  DCHECK_EQ(overlap_, static_cast<int>(working_output_.size()));
+  working_output_.resize(frame_size_);
+  double* wo = working_output_.data();
+  // half_fft_length is always a power of two (fft_length_ / 2), so
+  // 1.0 / half_fft_length is exact in IEEE-754 binary64.
+  const double inv_half_fft_length = 1.0 / static_cast<double>(half_fft_length);
 
-  for (int k = 0; k < frame_size_; ++k) {
-    double current_value =
-        fft_input_output_[k] / half_fft_length * WindowValue(k);
-    if (k < overlap_) {
-      working_output_[k] += current_value;
-    } else {
-      working_output_.push_back(current_value);
+  if (with_window_function_) {
+    const double* win = window_function_.data();
+    for (int k = 0; k < overlap_; ++k) {
+      wo[k] += (fft_io[k] * inv_half_fft_length) * win[k];
+    }
+    for (int k = overlap_; k < frame_size_; ++k) {
+      wo[k] = (fft_io[k] * inv_half_fft_length) * win[k];
+    }
+  } else {
+    for (int k = 0; k < overlap_; ++k) {
+      wo[k] += fft_io[k] * inv_half_fft_length;
+    }
+    for (int k = overlap_; k < frame_size_; ++k) {
+      wo[k] = fft_io[k] * inv_half_fft_length;
     }
   }
 }
@@ -210,10 +235,9 @@ bool InverseSpectrogram::Flush(std::vector<OutputSample>* output) {
   }
   if (at_least_one_frame_processed_) {
     if (output) {
-      while (!working_output_.empty()) {
-        output->push_back(working_output_.front());
-        working_output_.pop_front();
-      }
+      output->insert(output->end(), working_output_.begin(),
+                     working_output_.end());
+      working_output_.clear();
     }
   }
   // Reset to original state so that Process() may be called again.

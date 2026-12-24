@@ -30,7 +30,6 @@
 #define AUDIO_DSP_SPECTROGRAM_INVERSE_SPECTROGRAM_H_
 
 #include <complex>
-#include <deque>
 #include <vector>
 
 namespace audio_dsp {
@@ -115,8 +114,8 @@ class InverseSpectrogram {
   // add (WOLA).
   std::vector<double> window_function_;
   std::vector<double> fft_input_output_;
-  std::deque<double>
-      working_output_;  // A queue to do waveform overlap-add into.
+  std::vector<double>
+      working_output_;  // Contiguous buffer to do waveform overlap-add into.
 
   // Working data areas for the FFT routines.
   std::vector<int> fft_integer_working_area_;

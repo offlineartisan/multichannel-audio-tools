@@ -36,7 +36,6 @@
 #define AUDIO_DSP_SPECTROGRAM_SPECTROGRAM_H_
 
 #include <complex>
-#include <deque>
 #include <vector>
 
 #include "glog/logging.h"
@@ -109,8 +108,9 @@ class Spectrogram {
 
  private:
   template <class InputSample>
-  bool GetNextWindowOfSamples(const vector<InputSample>& input,
-                              int* input_start);
+  void WindowAndProcessFFT(const InputSample* input, int end_pos);
+  template <class InputSample>
+  void UpdateInputQueue(const InputSample* input, int count);
   void ProcessCoreFFT();
 
   int fft_length_;
@@ -122,7 +122,7 @@ class Spectrogram {
 
   vector<double> window_;
   vector<double> fft_input_output_;
-  std::deque<double> input_queue_;
+  vector<double> input_queue_;
 
   // Working data areas for the FFT routines.
   vector<int> fft_integer_working_area_;
