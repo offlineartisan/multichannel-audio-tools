@@ -134,10 +134,32 @@ void TestNonstandardWavFile() {
   fclose(f);
 }
 
+void TestNullAndZeroChannelArgs() {
+  ReadWavInfo info;
+  WavReader reader;
+  int32_t samples[4];
+
+  puts("Running TestNullAndZeroChannelArgs");
+  memset(&info, 0, sizeof(info));
+  memset(&reader, 0, sizeof(reader));
+  reader.io_ptr = &info;
+
+  CHECK(ReadWavHeaderGeneric(NULL, &info) == 0);
+  CHECK(ReadWavHeaderGeneric(&reader, NULL) == 0);
+  CHECK(ReadWavSamplesGeneric(&reader, NULL, samples, 4) == 0);
+
+  info.destination_alignment_bytes = 4;
+  info.bit_depth = 16;
+  info.num_channels = 0;
+  info.remaining_samples = 4;
+  CHECK(ReadWavSamplesGeneric(&reader, &info, samples, 4) == 0);
+}
+
 int main(int argc, char** argv) {
   srand(0);
   TestReadMonoWav();
   TestNonstandardWavFile();
+  TestNullAndZeroChannelArgs();
 
   puts("PASS");
   return EXIT_SUCCESS;

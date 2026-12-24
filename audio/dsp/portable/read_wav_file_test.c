@@ -319,7 +319,8 @@ void TestReadMulawWavGeneric() {
 
   puts("Running TestReadMulawWavGeneric");
   for (i = 0; i < 8; i++) {
-    expected_samples[i] = (int32_t) kExpected16BitSamples[i] << 16;
+    expected_samples[i] =
+        (int32_t) (((uint32_t)(uint16_t) kExpected16BitSamples[i]) << 16);
   }
   wav_file_name = CHECK_NOTNULL(tmpnam(NULL));
   WriteBytesAsFile(wav_file_name, kTestMulawWavFile, sizeof(kTestMulawWavFile));

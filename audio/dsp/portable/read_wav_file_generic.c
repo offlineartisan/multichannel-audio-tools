@@ -318,7 +318,9 @@ fail:
     info->sample_rate_hz = 0;
     info->remaining_samples = 0;
   }
-  w->has_error = 1;
+  if (w != NULL) {
+    w->has_error = 1;
+  }
   return 0;
 }
 
@@ -326,6 +328,12 @@ static size_t ReadBytesAsSamples(WavReader* w, ReadWavInfo* info,
                                  char* dst_samples, size_t num_samples) {
   size_t samples_to_read;
   size_t current_sample;
+  if (w == NULL || w->io_ptr == NULL || info == NULL ||
+      info->num_channels == 0 ||
+      info->remaining_samples < info->num_channels ||
+      dst_samples == NULL || num_samples <= 0) {
+    return 0;
+  }
   if (info->destination_alignment_bytes != 2 &&
       info->destination_alignment_bytes != 4) {
     LOG_ERROR("Error: Destination alignment must be 2 or 4 bytes.\n");
@@ -336,12 +344,6 @@ static size_t ReadBytesAsSamples(WavReader* w, ReadWavInfo* info,
      * enough for the sample type, unaligned pointers can cause undefined
      * behavior. */
     LOG_ERROR("Error: Data pointer must be aligned to the element size.\n");
-    return 0;
-  }
-
-  if (w == NULL || w->io_ptr == NULL || info == NULL ||
-      info->remaining_samples < info->num_channels ||
-      dst_samples == NULL || num_samples <= 0) {
     return 0;
   }
   w->has_error = 0;  /* Clear the error flag. */
@@ -371,12 +373,12 @@ static size_t ReadBytesAsSamples(WavReader* w, ReadWavInfo* info,
         switch (src_alignment_bytes) {
           case 1:
             ((int32_t*)dst_samples)[current_sample] =
-                ((int32_t)ReadMulaw(w)) << 16;
+                (int32_t)(((uint32_t)(uint16_t)ReadMulaw(w)) << 16);
             break;
           case 2:
             /* Read 16-bit ints into a 32-bit container. */
             ((int32_t*)dst_samples)[current_sample] =
-                ((int32_t)ReadUint16(w)) << 16;
+                (int32_t)(((uint32_t)ReadUint16(w)) << 16);
             break;
           case 3:
             /* Read 24-bit ints into a 32-bit container. */
