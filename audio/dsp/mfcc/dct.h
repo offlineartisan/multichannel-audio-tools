@@ -37,7 +37,10 @@ class Dct {
   bool initialized_;
   int coefficient_count_;
   int input_length_;
-  std::vector<std::vector<double> > cosines_;
+  // Cosine matrix stored in 4-row-interleaved blocks (for groups of 4 rows)
+  // followed by flat row-major storage for any remaining (< 4) tail rows.
+  std::vector<double> cosines_packed_;
+  std::vector<double> cosines_tail_;
 
   Dct(const Dct&) = delete;
   Dct& operator=(const Dct&) = delete;

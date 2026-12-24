@@ -68,6 +68,16 @@ class MelFilterbank {
   // weights on both the left and right sides of the triangle.
   std::vector<double> channel_weights_sum_;
 
+  // Contiguous runs of FFT bins sharing the same band_mapper_ channel,
+  // precomputed in Initialize() to avoid per-bin branches and repeated
+  // read-modify-write hazards on mel output slots.
+  struct BandRun {
+    int channel;
+    int start_bin;
+    int end_bin;
+  };
+  std::vector<BandRun> band_runs_;
+
   int start_index_;  // Lowest FFT bin used to calculate mel spectrum.
   int end_index_;  // Highest FFT bin used to calculate mel spectrum.
 

@@ -33,6 +33,14 @@
 
 #include <math.h>
 
+#if defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define AUDIO_DSP_MEL_HAVE_SSE2 1
+#else
+#define AUDIO_DSP_MEL_HAVE_SSE2 0
+#endif
+
 #include "glog/logging.h"
 
 #include "audio/dsp/porting.h"  // auto-added.
@@ -147,6 +155,21 @@ bool MelFilterbank::Initialize(int fft_length, double sample_rate,
                << " upper_frequency_limit: " << upper_frequency_limit;
   }
 
+  // Build contiguous runs of bins that share the same band_mapper_ value so
+  // Compute() and EstimateInverse() keep accumulators in registers without
+  // per-bin branching or store-to-load forwarding stalls.
+  band_runs_.clear();
+  for (int i = start_index_; i <= end_index_ && i < fft_length_;) {
+    const int ch = band_mapper_[i];
+    int run_end = i + 1;
+    while (run_end <= end_index_ && run_end < fft_length_ &&
+           band_mapper_[run_end] == ch) {
+      ++run_end;
+    }
+    band_runs_.push_back({ch, i, run_end});
+    i = run_end;
+  }
+
   initialized_ = true;
   return true;
 }
@@ -169,15 +192,68 @@ void MelFilterbank::Compute(const std::vector<double> &squared_magnitude_fft,
   // Ensure mel is right length and reset all values.
   mel->assign(num_mel_channels_, 0.0);
 
-  for (int i = start_index_; i <= end_index_; i++) {  // For each FFT bin
-    double spec_val = sqrt(squared_magnitude_fft[i]);
-    double weighted = spec_val * weights_[i];
-    int channel = band_mapper_[i];
-    if (channel >= 0)
-      (*mel)[channel] += weighted;  // Right side of triangle, downward slope
-    channel++;
-    if (channel < num_mel_channels_)
-      (*mel)[channel] += spec_val - weighted;  // Left side of triangle
+  double *mel_data = mel->data();
+  const double *fft_data = squared_magnitude_fft.data();
+  const double *w_data = weights_.data();
+
+  for (const BandRun &run : band_runs_) {
+    const int ch = run.channel;
+    const int end_bin = run.end_bin;
+    int i = run.start_bin;
+    if (ch >= 0 && ch + 1 < num_mel_channels_) {
+      double acc_r = mel_data[ch];
+      double acc_l = mel_data[ch + 1];
+#if AUDIO_DSP_MEL_HAVE_SSE2
+      for (; i + 1 < end_bin; i += 2) {
+        const __m128d sv = _mm_sqrt_pd(_mm_loadu_pd(fft_data + i));
+        const __m128d wv = _mm_loadu_pd(w_data + i);
+        const __m128d prod = _mm_mul_pd(sv, wv);
+        const __m128d diff = _mm_sub_pd(sv, prod);
+        acc_r += _mm_cvtsd_f64(prod);
+        acc_l += _mm_cvtsd_f64(diff);
+        acc_r += _mm_cvtsd_f64(_mm_unpackhi_pd(prod, prod));
+        acc_l += _mm_cvtsd_f64(_mm_unpackhi_pd(diff, diff));
+      }
+#endif
+      for (; i < end_bin; ++i) {
+        const double spec_val = sqrt(fft_data[i]);
+        const double weighted = spec_val * w_data[i];
+        acc_r += weighted;
+        acc_l += spec_val - weighted;
+      }
+      mel_data[ch] = acc_r;
+      mel_data[ch + 1] = acc_l;
+    } else if (ch >= 0) {
+      double acc_r = mel_data[ch];
+#if AUDIO_DSP_MEL_HAVE_SSE2
+      for (; i + 1 < end_bin; i += 2) {
+        const __m128d sv = _mm_sqrt_pd(_mm_loadu_pd(fft_data + i));
+        const __m128d prod = _mm_mul_pd(sv, _mm_loadu_pd(w_data + i));
+        acc_r += _mm_cvtsd_f64(prod);
+        acc_r += _mm_cvtsd_f64(_mm_unpackhi_pd(prod, prod));
+      }
+#endif
+      for (; i < end_bin; ++i) {
+        acc_r += sqrt(fft_data[i]) * w_data[i];
+      }
+      mel_data[ch] = acc_r;
+    } else if (ch + 1 < num_mel_channels_) {
+      double acc_l = mel_data[ch + 1];
+#if AUDIO_DSP_MEL_HAVE_SSE2
+      for (; i + 1 < end_bin; i += 2) {
+        const __m128d sv = _mm_sqrt_pd(_mm_loadu_pd(fft_data + i));
+        const __m128d prod = _mm_mul_pd(sv, _mm_loadu_pd(w_data + i));
+        const __m128d diff = _mm_sub_pd(sv, prod);
+        acc_l += _mm_cvtsd_f64(diff);
+        acc_l += _mm_cvtsd_f64(_mm_unpackhi_pd(diff, diff));
+      }
+#endif
+      for (; i < end_bin; ++i) {
+        const double spec_val = sqrt(fft_data[i]);
+        acc_l += spec_val - spec_val * w_data[i];
+      }
+      mel_data[ch + 1] = acc_l;
+    }
   }
 }
 
@@ -197,6 +273,11 @@ void MelFilterbank::EstimateInverse(
   // Ensure squared-magnitude FFT is right length and reset all values.
   squared_magnitude_fft->assign(fft_length_, 0.0);
 
+  double *fft_data = squared_magnitude_fft->data();
+  const double *w_data = weights_.data();
+  const double *mel_data = mel.data();
+  const double *sum_data = channel_weights_sum_.data();
+
   // Estimates the squared-magnitude FFT bin value in the following way:
   //
   // fft[i] ~ (weights_[i] * mel[c] / channel_weights_sum_[c] +
@@ -204,20 +285,71 @@ void MelFilterbank::EstimateInverse(
   //
   // where i represents the squared-magnitude FFT bin and c represents the mel
   // channel.
-  for (int i = start_index_; i <= end_index_; ++i) {
-    const int channel = band_mapper_[i];
-    if (channel + 1 < num_mel_channels_) {
-      // Left side of triangle.
-      (*squared_magnitude_fft)[i] += (1 - weights_[i]) * mel[channel + 1] /
-                                     channel_weights_sum_[channel + 1];
+  for (const BandRun &run : band_runs_) {
+    const int ch = run.channel;
+    const int end_bin = run.end_bin;
+    int i = run.start_bin;
+    if (ch >= 0 && ch + 1 < num_mel_channels_) {
+      const double mel_l = mel_data[ch + 1];
+      const double sum_l = sum_data[ch + 1];
+      const double mel_r = mel_data[ch];
+      const double sum_r = sum_data[ch];
+#if AUDIO_DSP_MEL_HAVE_SSE2
+      const __m128d v_one = _mm_set1_pd(1.0);
+      const __m128d v_mel_l = _mm_set1_pd(mel_l);
+      const __m128d v_sum_l = _mm_set1_pd(sum_l);
+      const __m128d v_mel_r = _mm_set1_pd(mel_r);
+      const __m128d v_sum_r = _mm_set1_pd(sum_r);
+      for (; i + 1 < end_bin; i += 2) {
+        const __m128d wv = _mm_loadu_pd(w_data + i);
+        const __m128d left =
+            _mm_div_pd(_mm_mul_pd(_mm_sub_pd(v_one, wv), v_mel_l), v_sum_l);
+        const __m128d right = _mm_div_pd(_mm_mul_pd(wv, v_mel_r), v_sum_r);
+        const __m128d val = _mm_add_pd(left, right);
+        _mm_storeu_pd(fft_data + i, _mm_mul_pd(val, val));
+      }
+#endif
+      for (; i < end_bin; ++i) {
+        const double w = w_data[i];
+        const double val =
+            (1.0 - w) * mel_l / sum_l + w * mel_r / sum_r;
+        fft_data[i] = val * val;
+      }
+    } else if (ch + 1 < num_mel_channels_) {
+      const double mel_l = mel_data[ch + 1];
+      const double sum_l = sum_data[ch + 1];
+#if AUDIO_DSP_MEL_HAVE_SSE2
+      const __m128d v_one = _mm_set1_pd(1.0);
+      const __m128d v_mel_l = _mm_set1_pd(mel_l);
+      const __m128d v_sum_l = _mm_set1_pd(sum_l);
+      for (; i + 1 < end_bin; i += 2) {
+        const __m128d wv = _mm_loadu_pd(w_data + i);
+        const __m128d val =
+            _mm_div_pd(_mm_mul_pd(_mm_sub_pd(v_one, wv), v_mel_l), v_sum_l);
+        _mm_storeu_pd(fft_data + i, _mm_mul_pd(val, val));
+      }
+#endif
+      for (; i < end_bin; ++i) {
+        const double val = (1.0 - w_data[i]) * mel_l / sum_l;
+        fft_data[i] = val * val;
+      }
+    } else if (ch >= 0) {
+      const double mel_r = mel_data[ch];
+      const double sum_r = sum_data[ch];
+#if AUDIO_DSP_MEL_HAVE_SSE2
+      const __m128d v_mel_r = _mm_set1_pd(mel_r);
+      const __m128d v_sum_r = _mm_set1_pd(sum_r);
+      for (; i + 1 < end_bin; i += 2) {
+        const __m128d wv = _mm_loadu_pd(w_data + i);
+        const __m128d val = _mm_div_pd(_mm_mul_pd(wv, v_mel_r), v_sum_r);
+        _mm_storeu_pd(fft_data + i, _mm_mul_pd(val, val));
+      }
+#endif
+      for (; i < end_bin; ++i) {
+        const double val = w_data[i] * mel_r / sum_r;
+        fft_data[i] = val * val;
+      }
     }
-    if (channel >= 0) {
-      // Right side of the triangle.
-      (*squared_magnitude_fft)[i] +=
-          weights_[i] * mel[channel] / channel_weights_sum_[channel];
-    }
-    // Squared magnitude.
-    (*squared_magnitude_fft)[i] *= (*squared_magnitude_fft)[i];
   }
 }
 
