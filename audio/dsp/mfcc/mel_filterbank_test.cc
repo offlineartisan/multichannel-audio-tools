@@ -213,5 +213,26 @@ TEST(MelFilterbankTest, InverseIsCloseToOriginal) {
   EXPECT_LT(absolute_error_sum, kMaxFractionalError * mel_channel_sum);
 }
 
+TEST(MelFilterbankTest, RejectsUpperFrequencyAboveNyquist) {
+  MelFilterbank filterbank;
+  // Upper frequency limit above Nyquist (sample_rate / 2 = 8000 Hz) would set
+  // end_index_ >= fft_length_, causing out-of-bounds reads/writes.
+  EXPECT_FALSE(filterbank.Initialize(
+      /*fft_length=*/257, /*sample_rate=*/16000.0, /*mel_channel_count=*/20,
+      /*lower_frequency_limit=*/20.0, /*upper_frequency_limit=*/10000.0));
+}
+
+TEST(MelFilterbankTest, FailedReinitializeMarksUninitialized) {
+  MelFilterbank filterbank;
+  ASSERT_TRUE(filterbank.Initialize(257, 16000.0, 20, 20.0, 4000.0));
+  EXPECT_FALSE(filterbank.Initialize(257, 16000.0, 0, 20.0, 4000.0));
+  // Compute() must bail out cleanly without modifying output.
+  std::vector<double> fft(257, 1.0);
+  std::vector<double> mel = {42.0};
+  filterbank.Compute(fft, &mel);
+  EXPECT_EQ(mel.size(), 1u);
+  EXPECT_DOUBLE_EQ(mel[0], 42.0);
+}
+
 }  // namespace
 }  // namespace audio_dsp

@@ -46,6 +46,7 @@ bool MelFilterbank::Initialize(int fft_length, double sample_rate,
                                int mel_channel_count,
                                double lower_frequency_limit,
                                double upper_frequency_limit) {
+  initialized_ = false;
   num_mel_channels_ = mel_channel_count;
   sample_rate_ = sample_rate;
   fft_length_ = fft_length;
@@ -76,6 +77,12 @@ bool MelFilterbank::Initialize(int fft_length, double sample_rate,
     return false;
   }
 
+  if (upper_frequency_limit > sample_rate_ / 2.0) {
+    LOG(ERROR) << "Upper frequency limit must not exceed Nyquist frequency "
+               << "(sample_rate / 2).";
+    return false;
+  }
+
   const double mel_low = FreqToMel(lower_frequency_limit);
   const double mel_hi = FreqToMel(upper_frequency_limit);
   const double mel_spacing = (mel_hi - mel_low) / (num_mel_channels_ + 1);
@@ -84,6 +91,9 @@ bool MelFilterbank::Initialize(int fft_length, double sample_rate,
   const double hz_per_sbin = sample_rate_ / (2.0 * (fft_length_ - 1));
   start_index_ = static_cast<int>(1.5 + lower_frequency_limit / hz_per_sbin);
   end_index_ = static_cast<int>(upper_frequency_limit / hz_per_sbin);
+  if (end_index_ >= fft_length_) {
+    end_index_ = fft_length_ - 1;
+  }
 
   // Maps the FFT bin indices to filter bank channels/indices and creates the
   // weighting functions to taper the band edges. For each FFT bin, band_mapper
