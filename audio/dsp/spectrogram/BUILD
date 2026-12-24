@@ -24,3 +24,13 @@ cc_library(
         "@com_github_glog_glog//:glog",
     ],
 )
+
+cc_test(
+    name = "inverse_spectrogram_test",
+    srcs = ["inverse_spectrogram_test.cc"],
+    deps = [
+        ":inverse_spectrogram",
+        ":spectrogram",
+        "@gtest//:gtest_main",
+    ],
+)

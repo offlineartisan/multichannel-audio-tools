@@ -202,7 +202,9 @@ inline double InverseSpectrogram::WindowValue(int sample_number) const {
 
 template <class OutputSample>
 bool InverseSpectrogram::Flush(std::vector<OutputSample>* output) {
-  output->clear();
+  if (output) {
+    output->clear();
+  }
 
   if (!initialized_) {
     LOG(ERROR) << "Flush() called before successful call to Initialize().";
@@ -217,7 +219,7 @@ bool InverseSpectrogram::Flush(std::vector<OutputSample>* output) {
     }
   }
   // Reset to original state so that Process() may be called again.
-  Initialize(fft_length_, step_length_);
+  InternalInitialize();
   return true;
 }
 template bool InverseSpectrogram::Flush(std::vector<double>*);
