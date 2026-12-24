@@ -170,7 +170,10 @@ class BiquadFilter {
   template <typename InputType, typename OutputType>
   void ProcessBlock(const InputType& input, OutputType* output) {
     CHECK_GE(num_channels_, 1) << "ProcessBlock() called before Init().";
-    Traits::ProcessBlock(this, input, output);
+    ProcessBlockImpl(
+        input, output,
+        std::integral_constant<
+            bool, internal::IsEigenType<_SampleType>::Value>());
   }
 
   // Process one sample, taking one input sample and producing one output
@@ -199,6 +202,13 @@ class BiquadFilter {
   void ProcessSample(const InputType& input, OutputType* output);
 
  private:
+  template <typename InputType, typename OutputType>
+  void ProcessBlockImpl(const InputType& input, OutputType* output,
+                        std::false_type is_eigen);
+  template <typename InputType, typename OutputType>
+  void ProcessBlockImpl(const InputType& input, OutputType* output,
+                        std::true_type is_eigen);
+
   int num_channels_;
   // Feedforward filter coefficient b0.
   CoefficientType feedforward0_;
@@ -247,6 +257,13 @@ class BiquadFilterCascade {
   int num_channels() const { return num_channels_; }
 
  private:
+  template <typename InputType, typename OutputType>
+  void ProcessBlockImpl(const InputType& input, OutputType* output,
+                        std::false_type is_eigen);
+  template <typename InputType, typename OutputType>
+  void ProcessBlockImpl(const InputType& input, OutputType* output,
+                        std::true_type is_eigen);
+
   int num_channels_;
   std::vector<BiquadFilter<SampleType>> filters_;
 };

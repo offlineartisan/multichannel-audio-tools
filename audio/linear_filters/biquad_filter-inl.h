@@ -19,7 +19,303 @@
 
 #include "audio/linear_filters/biquad_filter.h"
 
+#if defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define AUDIO_LINEAR_FILTERS_BIQUAD_HAVE_SSE2 1
+#else
+#define AUDIO_LINEAR_FILTERS_BIQUAD_HAVE_SSE2 0
+#endif
+
 namespace linear_filters {
+
+namespace biquad_internal {
+
+template <typename InputScalar, typename OutputScalar, typename CoeffType,
+          typename AccumType>
+inline void ProcessBlockChannels(
+    const InputScalar* in_data, Eigen::Index in_col_stride,
+    OutputScalar* out_data, Eigen::Index out_col_stride,
+    int num_channels, int num_samples,
+    CoeffType b0, CoeffType b1, CoeffType b2, CoeffType a1, CoeffType a2,
+    AccumType* s0, AccumType* s1) {
+  if (num_channels == 1) {
+    AccumType st0 = s0[0];
+    AccumType st1 = s1[0];
+    for (int n = 0; n < num_samples; ++n) {
+      const AccumType next_state =
+          static_cast<AccumType>(in_data[n * in_col_stride]) -
+          (st0 * a1 + st1 * a2);
+      out_data[n * out_col_stride] =
+          static_cast<OutputScalar>(next_state * b0 + (st0 * b1 + st1 * b2));
+      st1 = st0;
+      st0 = next_state;
+    }
+    s0[0] = st0;
+    s1[0] = st1;
+    return;
+  }
+  for (int n = 0; n < num_samples; ++n) {
+    const InputScalar* in_col = in_data + n * in_col_stride;
+    OutputScalar* out_col = out_data + n * out_col_stride;
+    for (int c = 0; c < num_channels; ++c) {
+      const AccumType st0 = s0[c];
+      const AccumType st1 = s1[c];
+      const AccumType next_state =
+          static_cast<AccumType>(in_col[c]) - (st0 * a1 + st1 * a2);
+      out_col[c] =
+          static_cast<OutputScalar>(next_state * b0 + (st0 * b1 + st1 * b2));
+      s1[c] = st0;
+      s0[c] = next_state;
+    }
+  }
+}
+
+#if AUDIO_LINEAR_FILTERS_BIQUAD_HAVE_SSE2
+inline void ProcessBlockChannels(
+    const float* in_data, Eigen::Index in_col_stride,
+    float* out_data, Eigen::Index out_col_stride,
+    int num_channels, int num_samples,
+    float b0, float b1, float b2, float a1, float a2,
+    float* s0, float* s1) {
+  if (num_channels == 1) {
+    float st0 = s0[0];
+    float st1 = s1[0];
+    for (int n = 0; n < num_samples; ++n) {
+      const float next_state =
+          in_data[n * in_col_stride] - (st0 * a1 + st1 * a2);
+      out_data[n * out_col_stride] = next_state * b0 + (st0 * b1 + st1 * b2);
+      st1 = st0;
+      st0 = next_state;
+    }
+    s0[0] = st0;
+    s1[0] = st1;
+    return;
+  }
+  if (num_channels == 2) {
+    float st0_0 = s0[0], st0_1 = s0[1];
+    float st1_0 = s1[0], st1_1 = s1[1];
+    for (int n = 0; n < num_samples; ++n) {
+      const float* in_col = in_data + n * in_col_stride;
+      float* out_col = out_data + n * out_col_stride;
+      const float ns0 = in_col[0] - (st0_0 * a1 + st1_0 * a2);
+      const float ns1 = in_col[1] - (st0_1 * a1 + st1_1 * a2);
+      out_col[0] = ns0 * b0 + (st0_0 * b1 + st1_0 * b2);
+      out_col[1] = ns1 * b0 + (st0_1 * b1 + st1_1 * b2);
+      st1_0 = st0_0; st0_0 = ns0;
+      st1_1 = st0_1; st0_1 = ns1;
+    }
+    s0[0] = st0_0; s0[1] = st0_1;
+    s1[0] = st1_0; s1[1] = st1_1;
+    return;
+  }
+  if (num_channels == 3) {
+    float st0_0 = s0[0], st0_1 = s0[1], st0_2 = s0[2];
+    float st1_0 = s1[0], st1_1 = s1[1], st1_2 = s1[2];
+    for (int n = 0; n < num_samples; ++n) {
+      const float* in_col = in_data + n * in_col_stride;
+      float* out_col = out_data + n * out_col_stride;
+      const float ns0 = in_col[0] - (st0_0 * a1 + st1_0 * a2);
+      const float ns1 = in_col[1] - (st0_1 * a1 + st1_1 * a2);
+      const float ns2 = in_col[2] - (st0_2 * a1 + st1_2 * a2);
+      out_col[0] = ns0 * b0 + (st0_0 * b1 + st1_0 * b2);
+      out_col[1] = ns1 * b0 + (st0_1 * b1 + st1_1 * b2);
+      out_col[2] = ns2 * b0 + (st0_2 * b1 + st1_2 * b2);
+      st1_0 = st0_0; st0_0 = ns0;
+      st1_1 = st0_1; st0_1 = ns1;
+      st1_2 = st0_2; st0_2 = ns2;
+    }
+    s0[0] = st0_0; s0[1] = st0_1; s0[2] = st0_2;
+    s1[0] = st1_0; s1[1] = st1_1; s1[2] = st1_2;
+    return;
+  }
+  const __m128 vb0 = _mm_set1_ps(b0);
+  const __m128 vb1 = _mm_set1_ps(b1);
+  const __m128 vb2 = _mm_set1_ps(b2);
+  const __m128 va1 = _mm_set1_ps(a1);
+  const __m128 va2 = _mm_set1_ps(a2);
+  if (num_channels == 4) {
+    __m128 vst0 = _mm_loadu_ps(s0);
+    __m128 vst1 = _mm_loadu_ps(s1);
+    for (int n = 0; n < num_samples; ++n) {
+      const __m128 vx = _mm_loadu_ps(in_data + n * in_col_stride);
+      const __m128 fb =
+          _mm_add_ps(_mm_mul_ps(vst0, va1), _mm_mul_ps(vst1, va2));
+      const __m128 vns = _mm_sub_ps(vx, fb);
+      const __m128 ff =
+          _mm_add_ps(_mm_mul_ps(vst0, vb1), _mm_mul_ps(vst1, vb2));
+      const __m128 vy = _mm_add_ps(_mm_mul_ps(vns, vb0), ff);
+      _mm_storeu_ps(out_data + n * out_col_stride, vy);
+      vst1 = vst0;
+      vst0 = vns;
+    }
+    _mm_storeu_ps(s0, vst0);
+    _mm_storeu_ps(s1, vst1);
+    return;
+  }
+  if (num_channels == 8) {
+    __m128 vst0_a = _mm_loadu_ps(s0);
+    __m128 vst1_a = _mm_loadu_ps(s1);
+    __m128 vst0_b = _mm_loadu_ps(s0 + 4);
+    __m128 vst1_b = _mm_loadu_ps(s1 + 4);
+    for (int n = 0; n < num_samples; ++n) {
+      const float* in_col = in_data + n * in_col_stride;
+      float* out_col = out_data + n * out_col_stride;
+      const __m128 vxa = _mm_loadu_ps(in_col);
+      const __m128 vxb = _mm_loadu_ps(in_col + 4);
+      const __m128 vnsa = _mm_sub_ps(
+          vxa, _mm_add_ps(_mm_mul_ps(vst0_a, va1), _mm_mul_ps(vst1_a, va2)));
+      const __m128 vnsb = _mm_sub_ps(
+          vxb, _mm_add_ps(_mm_mul_ps(vst0_b, va1), _mm_mul_ps(vst1_b, va2)));
+      const __m128 vya = _mm_add_ps(
+          _mm_mul_ps(vnsa, vb0),
+          _mm_add_ps(_mm_mul_ps(vst0_a, vb1), _mm_mul_ps(vst1_a, vb2)));
+      const __m128 vyb = _mm_add_ps(
+          _mm_mul_ps(vnsb, vb0),
+          _mm_add_ps(_mm_mul_ps(vst0_b, vb1), _mm_mul_ps(vst1_b, vb2)));
+      _mm_storeu_ps(out_col, vya);
+      _mm_storeu_ps(out_col + 4, vyb);
+      vst1_a = vst0_a; vst0_a = vnsa;
+      vst1_b = vst0_b; vst0_b = vnsb;
+    }
+    _mm_storeu_ps(s0, vst0_a);
+    _mm_storeu_ps(s1, vst1_a);
+    _mm_storeu_ps(s0 + 4, vst0_b);
+    _mm_storeu_ps(s1 + 4, vst1_b);
+    return;
+  }
+  for (int n = 0; n < num_samples; ++n) {
+    const float* in_col = in_data + n * in_col_stride;
+    float* out_col = out_data + n * out_col_stride;
+    int c = 0;
+    for (; c + 3 < num_channels; c += 4) {
+      const __m128 vst0 = _mm_loadu_ps(s0 + c);
+      const __m128 vst1 = _mm_loadu_ps(s1 + c);
+      const __m128 vx = _mm_loadu_ps(in_col + c);
+      const __m128 vns = _mm_sub_ps(
+          vx, _mm_add_ps(_mm_mul_ps(vst0, va1), _mm_mul_ps(vst1, va2)));
+      const __m128 vy = _mm_add_ps(
+          _mm_mul_ps(vns, vb0),
+          _mm_add_ps(_mm_mul_ps(vst0, vb1), _mm_mul_ps(vst1, vb2)));
+      _mm_storeu_ps(out_col + c, vy);
+      _mm_storeu_ps(s1 + c, vst0);
+      _mm_storeu_ps(s0 + c, vns);
+    }
+    for (; c < num_channels; ++c) {
+      const float st0 = s0[c];
+      const float st1 = s1[c];
+      const float next_state = in_col[c] - (st0 * a1 + st1 * a2);
+      out_col[c] = next_state * b0 + (st0 * b1 + st1 * b2);
+      s1[c] = st0;
+      s0[c] = next_state;
+    }
+  }
+}
+
+inline void ProcessBlockChannels(
+    const double* in_data, Eigen::Index in_col_stride,
+    double* out_data, Eigen::Index out_col_stride,
+    int num_channels, int num_samples,
+    double b0, double b1, double b2, double a1, double a2,
+    double* s0, double* s1) {
+  if (num_channels == 1) {
+    double st0 = s0[0];
+    double st1 = s1[0];
+    for (int n = 0; n < num_samples; ++n) {
+      const double next_state =
+          in_data[n * in_col_stride] - (st0 * a1 + st1 * a2);
+      out_data[n * out_col_stride] = next_state * b0 + (st0 * b1 + st1 * b2);
+      st1 = st0;
+      st0 = next_state;
+    }
+    s0[0] = st0;
+    s1[0] = st1;
+    return;
+  }
+  const __m128d vb0 = _mm_set1_pd(b0);
+  const __m128d vb1 = _mm_set1_pd(b1);
+  const __m128d vb2 = _mm_set1_pd(b2);
+  const __m128d va1 = _mm_set1_pd(a1);
+  const __m128d va2 = _mm_set1_pd(a2);
+  if (num_channels == 2) {
+    __m128d vst0 = _mm_loadu_pd(s0);
+    __m128d vst1 = _mm_loadu_pd(s1);
+    for (int n = 0; n < num_samples; ++n) {
+      const __m128d vx = _mm_loadu_pd(in_data + n * in_col_stride);
+      const __m128d vns = _mm_sub_pd(
+          vx, _mm_add_pd(_mm_mul_pd(vst0, va1), _mm_mul_pd(vst1, va2)));
+      const __m128d vy = _mm_add_pd(
+          _mm_mul_pd(vns, vb0),
+          _mm_add_pd(_mm_mul_pd(vst0, vb1), _mm_mul_pd(vst1, vb2)));
+      _mm_storeu_pd(out_data + n * out_col_stride, vy);
+      vst1 = vst0;
+      vst0 = vns;
+    }
+    _mm_storeu_pd(s0, vst0);
+    _mm_storeu_pd(s1, vst1);
+    return;
+  }
+  if (num_channels == 4) {
+    __m128d vst0_a = _mm_loadu_pd(s0);
+    __m128d vst1_a = _mm_loadu_pd(s1);
+    __m128d vst0_b = _mm_loadu_pd(s0 + 2);
+    __m128d vst1_b = _mm_loadu_pd(s1 + 2);
+    for (int n = 0; n < num_samples; ++n) {
+      const double* in_col = in_data + n * in_col_stride;
+      double* out_col = out_data + n * out_col_stride;
+      const __m128d vxa = _mm_loadu_pd(in_col);
+      const __m128d vxb = _mm_loadu_pd(in_col + 2);
+      const __m128d vnsa = _mm_sub_pd(
+          vxa, _mm_add_pd(_mm_mul_pd(vst0_a, va1), _mm_mul_pd(vst1_a, va2)));
+      const __m128d vnsb = _mm_sub_pd(
+          vxb, _mm_add_pd(_mm_mul_pd(vst0_b, va1), _mm_mul_pd(vst1_b, va2)));
+      const __m128d vya = _mm_add_pd(
+          _mm_mul_pd(vnsa, vb0),
+          _mm_add_pd(_mm_mul_pd(vst0_a, vb1), _mm_mul_pd(vst1_a, vb2)));
+      const __m128d vyb = _mm_add_pd(
+          _mm_mul_pd(vnsb, vb0),
+          _mm_add_pd(_mm_mul_pd(vst0_b, vb1), _mm_mul_pd(vst1_b, vb2)));
+      _mm_storeu_pd(out_col, vya);
+      _mm_storeu_pd(out_col + 2, vyb);
+      vst1_a = vst0_a; vst0_a = vnsa;
+      vst1_b = vst0_b; vst0_b = vnsb;
+    }
+    _mm_storeu_pd(s0, vst0_a);
+    _mm_storeu_pd(s1, vst1_a);
+    _mm_storeu_pd(s0 + 2, vst0_b);
+    _mm_storeu_pd(s1 + 2, vst1_b);
+    return;
+  }
+  for (int n = 0; n < num_samples; ++n) {
+    const double* in_col = in_data + n * in_col_stride;
+    double* out_col = out_data + n * out_col_stride;
+    int c = 0;
+    for (; c + 1 < num_channels; c += 2) {
+      const __m128d vst0 = _mm_loadu_pd(s0 + c);
+      const __m128d vst1 = _mm_loadu_pd(s1 + c);
+      const __m128d vx = _mm_loadu_pd(in_col + c);
+      const __m128d vns = _mm_sub_pd(
+          vx, _mm_add_pd(_mm_mul_pd(vst0, va1), _mm_mul_pd(vst1, va2)));
+      const __m128d vy = _mm_add_pd(
+          _mm_mul_pd(vns, vb0),
+          _mm_add_pd(_mm_mul_pd(vst0, vb1), _mm_mul_pd(vst1, vb2)));
+      _mm_storeu_pd(out_col + c, vy);
+      _mm_storeu_pd(s1 + c, vst0);
+      _mm_storeu_pd(s0 + c, vns);
+    }
+    for (; c < num_channels; ++c) {
+      const double st0 = s0[c];
+      const double st1 = s1[c];
+      const double next_state = in_col[c] - (st0 * a1 + st1 * a2);
+      out_col[c] = next_state * b0 + (st0 * b1 + st1 * b2);
+      s1[c] = st0;
+      s0[c] = next_state;
+    }
+  }
+}
+#endif  // AUDIO_LINEAR_FILTERS_BIQUAD_HAVE_SSE2
+
+}  // namespace biquad_internal
 
 template <typename _SampleType>
 void BiquadFilter<_SampleType>::Init(
@@ -64,6 +360,56 @@ template <typename _SampleType>
 void BiquadFilter<_SampleType>::Reset() {
   CHECK_GE(num_channels_, 1) << "Reset() called before Init().";
   state_ = Traits::BiquadStateType::Zero(num_channels_, 2);
+}
+
+template <typename _SampleType>
+template <typename InputType, typename OutputType>
+void BiquadFilter<_SampleType>::ProcessBlockImpl(
+    const InputType& input, OutputType* output, std::false_type) {
+  DCHECK(output != nullptr);
+  DCHECK_EQ(num_channels_, 1);
+  const int num_samples = static_cast<int>(input.size());
+  output->resize(num_samples);
+  const CoefficientType b0 = feedforward0_;
+  const CoefficientType b1 = feedforward12_[0];
+  const CoefficientType b2 = feedforward12_[1];
+  const CoefficientType a1 = feedback12_[0];
+  const CoefficientType a2 = feedback12_[1];
+  AccumType st0 = state_(0, 0);
+  AccumType st1 = state_(0, 1);
+  for (int n = 0; n < num_samples; ++n) {
+    const AccumType next_state =
+        static_cast<AccumType>(input[n]) - (st0 * a1 + st1 * a2);
+    (*output)[n] = next_state * b0 + (st0 * b1 + st1 * b2);
+    st1 = st0;
+    st0 = next_state;
+  }
+  state_(0, 0) = st0;
+  state_(0, 1) = st1;
+}
+
+template <typename _SampleType>
+template <typename InputType, typename OutputType>
+void BiquadFilter<_SampleType>::ProcessBlockImpl(
+    const InputType& input, OutputType* output, std::true_type) {
+  CHECK_EQ(num_channels_, input.rows());
+  DCHECK(output != nullptr);
+  const int num_samples = static_cast<int>(input.cols());
+  output->resize(input.rows(), num_samples);
+  if (num_channels_ > 1) {
+    CHECK_EQ(input.innerStride(), 1)
+        << "Cannot operate on map with inner stride.";
+    CHECK_EQ(output->innerStride(), 1)
+        << "Cannot operate on map with inner stride.";
+  }
+  if (num_samples == 0) {
+    return;
+  }
+  biquad_internal::ProcessBlockChannels(
+      input.data(), input.colStride(), output->data(), output->colStride(),
+      num_channels_, num_samples, feedforward0_, feedforward12_[0],
+      feedforward12_[1], feedback12_[0], feedback12_[1],
+      state_.data(), state_.data() + num_channels_);
 }
 
 template <typename _SampleType>
