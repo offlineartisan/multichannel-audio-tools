@@ -207,6 +207,7 @@ void AuditoryCascadeFilterbank::DesignFilterbank(float full_sample_rate_hz) {
 
 
   // In case initialize is called again, start with empty vectors.
+  biquad_coefficients_ = BiquadFilterCascadeCoefficients();
   peak_frequencies_.clear();
   bandwidth_hz_.clear();
   exposed_filter_indices_.clear();

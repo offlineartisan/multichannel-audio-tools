@@ -108,6 +108,27 @@ TEST_P(AuditoryFilterbankBuilderTestWithParam, ResetTest) {
   }
 }
 
+TEST_P(AuditoryFilterbankBuilderTestWithParam, ReinitMatchesInitialFilterbank) {
+  int num_samples = 32;
+  Eigen::ArrayXXf samples = Eigen::ArrayXXf::Random(kNumMics, num_samples);
+  cascade_.ProcessBlock(samples);
+  const int initial_size = cascade_.GetFilterbankSize();
+  const size_t initial_coeffs_size = cascade_.GetCoefficients().size();
+  std::vector<Eigen::ArrayXXf> expected(initial_size);
+  for (int i = 0; i < initial_size; ++i) {
+    expected[i] = cascade_.FilteredOutput(i);
+  }
+
+  cascade_.Init(kNumMics, kSampleRate);
+  ASSERT_EQ(cascade_.GetFilterbankSize(), initial_size);
+  ASSERT_EQ(cascade_.GetCoefficients().size(), initial_coeffs_size);
+  cascade_.ProcessBlock(samples);
+  for (int i = 0; i < initial_size; ++i) {
+    ASSERT_THAT(cascade_.FilteredOutput(i),
+                audio_dsp::EigenArrayNear(expected[i], 1e-5));
+  }
+}
+
 TEST_P(AuditoryFilterbankBuilderTestWithParam, PeaksAreOneTest) {
   // Computes the gain from all stages and accounts for the differentiator.
   auto FilterbankGainMagnitude = [this](int num_stages, float frequency_hz) {
