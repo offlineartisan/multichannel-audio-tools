@@ -117,6 +117,33 @@ TEST(CircularBufferTest, CircularBufferTestEmpty) {
   ASSERT_EQ(num_entries, 0);
 }
 
+TEST(CircularBufferTest, OverwriteAdvancesReadIndexAndMarksFull) {
+  CircularBuffer<int> buffer;
+  buffer.Init(8);
+  buffer.Write({1, 2, 3, 4, 5});
+  ASSERT_EQ(buffer.NumReadableEntries(), 5);
+  ASSERT_FALSE(buffer.IsFull());
+
+  // Writing 5 more entries overwrites the 2 oldest entries (1, 2).
+  buffer.Write({6, 7, 8, 9, 10});
+  ASSERT_EQ(buffer.NumReadableEntries(), 8);
+  EXPECT_TRUE(buffer.IsFull());
+
+  vector<int> read_data;
+  buffer.Read(8, &read_data);
+  EXPECT_THAT(read_data, testing::ElementsAre(3, 4, 5, 6, 7, 8, 9, 10));
+  ASSERT_EQ(buffer.NumReadableEntries(), 0);
+  EXPECT_FALSE(buffer.IsFull());
+
+  // Full-capacity write overwriting existing unread entries.
+  buffer.Write({100, 101, 102});
+  buffer.Write({11, 12, 13, 14, 15, 16, 17, 18});
+  ASSERT_EQ(buffer.NumReadableEntries(), 8);
+  EXPECT_TRUE(buffer.IsFull());
+  buffer.Read(8, &read_data);
+  EXPECT_THAT(read_data, testing::ElementsAre(11, 12, 13, 14, 15, 16, 17, 18));
+}
+
 TEST(CircularBufferTest, PlanarCircularBufferTest) {
   constexpr int kNumChannels = 3;
   constexpr int kBufferLength = 9;

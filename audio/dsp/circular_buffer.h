@@ -93,10 +93,11 @@ class CircularBuffer {
     write_index_ = (write_index_ + num_to_write) % capacity_;
     if (num_available_data_ + num_to_write > capacity_) {
       num_available_data_ = capacity_;
+      read_index_ = write_index_;
     } else {
       num_available_data_ += num_to_write;
     }
-    is_full_ = write_index_ == read_index_;
+    is_full_ = (num_available_data_ == capacity_);
     return {first, second};
   }
 
