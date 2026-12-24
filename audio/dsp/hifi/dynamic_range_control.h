@@ -357,6 +357,7 @@ class DynamicRangeControl {
 
   Eigen::ArrayXf workspace_;
   Eigen::ArrayXf workspace_drc_output_;
+  Eigen::ArrayXf workspace_drc_interp_;
   DynamicRangeControlParams params_;
   // When parameters change, we need to smoothly transition to them.
   bool params_change_needed_;

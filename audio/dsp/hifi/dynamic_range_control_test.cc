@@ -462,6 +462,77 @@ TEST(DynamicRangeControl, LookaheadImpulseTest) {
   EXPECT_GT(output_impulse_energy, output_delayed_impulse_energy * 1.5);
 }
 
+TEST(DynamicRangeControl, CrossfadesGainOverBlockOnParamChange) {
+  constexpr int kNumChannels = 1;
+  constexpr int kNumSamples = 100;
+  DynamicRangeControlParams before_params;
+  before_params.threshold_db = 100.0f;
+  before_params.output_gain_db = 0.0f;
+  before_params.attack_s = 1e-6f;
+  before_params.release_s = 1e-6f;
+
+  DynamicRangeControlParams after_params = before_params;
+  after_params.output_gain_db = 20.0f;  // 10x linear gain.
+
+  DynamicRangeControl drc(before_params);
+  drc.Init(kNumChannels, kNumSamples, 48000.0f);
+  drc.SetDynamicRangeControlParams(after_params);
+
+  Eigen::ArrayXXf input = Eigen::ArrayXXf::Ones(kNumChannels, kNumSamples);
+  Eigen::ArrayXXf output(kNumChannels, kNumSamples);
+  drc.ProcessBlock(input, &output);
+
+  // Linear crossfade in dB from 0 dB to 20 dB across the block.
+  EXPECT_NEAR(output(0, 0), DecibelsToAmplitudeRatio(0.2f), 1e-3f);
+  EXPECT_NEAR(output(0, 49), DecibelsToAmplitudeRatio(10.0f), 1e-3f);
+  EXPECT_NEAR(output(0, 99), DecibelsToAmplitudeRatio(20.0f), 1e-2f);
+}
+
+TEST(DynamicRangeControl, ResetPreservesInitialParamsWithoutParamChange) {
+  constexpr int kNumChannels = 1;
+  constexpr int kNumSamples = 32;
+  DynamicRangeControlParams params;
+  params.threshold_db = 100.0f;
+  params.output_gain_db = 6.0f;
+
+  DynamicRangeControl drc(params);
+  drc.Init(kNumChannels, kNumSamples, 48000.0f);
+
+  Eigen::ArrayXXf input = Eigen::ArrayXXf::Constant(kNumChannels, kNumSamples, 0.5f);
+  Eigen::ArrayXXf output1(kNumChannels, kNumSamples);
+  Eigen::ArrayXXf output2(kNumChannels, kNumSamples);
+
+  drc.ProcessBlock(input, &output1);
+  drc.Reset();
+  drc.ProcessBlock(input, &output2);
+
+  EXPECT_THAT(output2, EigenArrayNear(output1, 1e-6f));
+}
+
+TEST(DynamicRangeControl, ResetClearsLookaheadDelayLine) {
+  constexpr int kNumChannels = 1;
+  constexpr float kSampleRate = 48000.0f;
+  constexpr int kBlockSize = 16;
+  constexpr int kDelaySamples = 4;
+
+  DynamicRangeControlParams params;
+  params.threshold_db = 100.0f;
+  params.lookahead_s = kDelaySamples / kSampleRate;
+
+  DynamicRangeControl drc(params);
+  drc.Init(kNumChannels, kBlockSize, kSampleRate);
+
+  Eigen::ArrayXXf ones = Eigen::ArrayXXf::Ones(kNumChannels, kBlockSize);
+  Eigen::ArrayXXf zeros = Eigen::ArrayXXf::Zero(kNumChannels, kBlockSize);
+  Eigen::ArrayXXf output(kNumChannels, kBlockSize);
+
+  drc.ProcessBlock(ones, &output);
+  drc.Reset();
+  drc.ProcessBlock(zeros, &output);
+
+  EXPECT_THAT(output, EigenArrayNear(zeros, 1e-6f));
+}
+
 void BM_Compressor(benchmark::State& state) {
   constexpr int kNumSamples = 1000;
   Eigen::ArrayXf input = Eigen::ArrayXf::Random(kNumSamples);

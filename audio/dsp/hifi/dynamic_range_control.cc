@@ -38,7 +38,8 @@ DynamicRangeControl::DynamicRangeControl(
         sample_rate_hz_(0),
         max_block_size_samples_(0),
         params_(initial_params),
-        params_change_needed_(false) {
+        params_change_needed_(false),
+        next_params_(initial_params) {
   VerifyParams(initial_params);
 }
 
@@ -52,6 +53,7 @@ void DynamicRangeControl::Init(int num_channels, int max_block_size_samples,
   max_block_size_samples_ = max_block_size_samples;
   workspace_ = ArrayXf::Zero(max_block_size_samples_);
   workspace_drc_output_ = ArrayXf::Zero(max_block_size_samples_);
+  workspace_drc_interp_ = ArrayXf::Zero(max_block_size_samples_);
   envelope_.reset(new AttackReleaseEnvelope(params_.attack_s,
                                             params_.release_s,
                                             sample_rate_hz_));
@@ -76,8 +78,11 @@ void DynamicRangeControl::SetDynamicRangeControlParams(
 
 void DynamicRangeControl::Reset() {
   envelope_->Reset();
-  params_ = next_params_;
-  params_change_needed_ = false;
+  lookahead_delay_.Reset();
+  if (params_change_needed_) {
+    params_ = next_params_;
+    params_change_needed_ = false;
+  }
 }
 
 void DynamicRangeControl::ComputeGainFromDetectedSignal(VectorType* data_ptr) {
@@ -110,7 +115,7 @@ void DynamicRangeControl::ComputeGainFromDetectedSignal(VectorType* data_ptr) {
   if (params_change_needed_) {
     params_ = next_params_;
     VectorType interp_signal_gain_db =
-        workspace_drc_output_.head(data.size());
+        workspace_drc_interp_.head(data.size());
     ComputeGainForSpecificDynamicRangeControlType(
         data /* signal level in decibels */, &interp_signal_gain_db);
     interp_signal_gain_db += params_.output_gain_db;
